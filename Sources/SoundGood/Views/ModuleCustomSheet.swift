@@ -1,0 +1,359 @@
+import SoundGoodCore
+import SwiftUI
+
+struct ModuleCustomSheet: View {
+    let moduleID: ChainModuleID
+    @Bindable var state: SignalChainState
+    let onParamsChanged: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(moduleID.displayName)
+                        .font(.title2.bold())
+                    Text("Granular Controls & Live Metering")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.defaultAction)
+            }
+
+            Divider()
+
+            HStack(alignment: .top, spacing: 20) {
+                // Live Input / Output Green-Yellow-Blue dB Meter
+                VStack(spacing: 6) {
+                    DualDBMeterView(reading: state.meters[moduleID] ?? ModuleMeterReading())
+                    Text("dBFS")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+
+                // Module-specific granular controls
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        switch moduleID {
+                        case .intakeLimiter:
+                            intakeLimiterControls
+                        case .parametricEQ:
+                            parametricEQControls
+                        case .compressorStage1:
+                            compressorControls
+                        case .finalLimiter:
+                            finalLimiterControls
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+        .padding(20)
+        .frame(width: 560, height: 380)
+    }
+
+    // MARK: - Intake Limiter
+
+    private var intakeLimiterControls: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Toggle("Bypass Intake Limiter", isOn: Binding(
+                get: { state.intakeLimiter.isBypassed },
+                set: {
+                    state.intakeLimiter.isBypassed = $0
+                    state.selectedIntakePreset = PresetStore.customOptionName
+                    onParamsChanged()
+                }
+            ))
+
+            sliderRow(
+                title: "Input Gain",
+                value: Binding(
+                    get: { state.intakeLimiter.inputGainDB },
+                    set: {
+                        state.intakeLimiter.inputGainDB = $0
+                        state.selectedIntakePreset = PresetStore.customOptionName
+                        onParamsChanged()
+                    }
+                ),
+                range: -12.0 ... 18.0,
+                unit: "dB"
+            )
+
+            sliderRow(
+                title: "Outlier Ceiling",
+                value: Binding(
+                    get: { state.intakeLimiter.ceilingDB },
+                    set: {
+                        state.intakeLimiter.ceilingDB = $0
+                        state.selectedIntakePreset = PresetStore.customOptionName
+                        onParamsChanged()
+                    }
+                ),
+                range: -24.0 ... -0.3,
+                unit: "dB"
+            )
+
+            sliderRow(
+                title: "Attack",
+                value: Binding(
+                    get: { state.intakeLimiter.attackMs },
+                    set: {
+                        state.intakeLimiter.attackMs = $0
+                        state.selectedIntakePreset = PresetStore.customOptionName
+                        onParamsChanged()
+                    }
+                ),
+                range: 0.2 ... 15.0,
+                unit: "ms"
+            )
+
+            sliderRow(
+                title: "Release",
+                value: Binding(
+                    get: { state.intakeLimiter.releaseMs },
+                    set: {
+                        state.intakeLimiter.releaseMs = $0
+                        state.selectedIntakePreset = PresetStore.customOptionName
+                        onParamsChanged()
+                    }
+                ),
+                range: 5.0 ... 100.0,
+                unit: "ms"
+            )
+        }
+    }
+
+    // MARK: - Parametric EQ
+
+    private var parametricEQControls: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Toggle("Bypass Parametric EQ", isOn: Binding(
+                get: { state.parametricEQ.isBypassed },
+                set: {
+                    state.parametricEQ.isBypassed = $0
+                    state.selectedEQPreset = PresetStore.customOptionName
+                    onParamsChanged()
+                }
+            ))
+
+            ForEach(state.parametricEQ.bands.indices, id: \.self) { idx in
+                let band = state.parametricEQ.bands[idx]
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Toggle(band.name, isOn: Binding(
+                            get: { state.parametricEQ.bands[idx].isEnabled },
+                            set: {
+                                state.parametricEQ.bands[idx].isEnabled = $0
+                                state.selectedEQPreset = PresetStore.customOptionName
+                                onParamsChanged()
+                            }
+                        ))
+                        .font(.subheadline.weight(.medium))
+
+                        Spacer()
+                        Text(band.filterType.rawValue)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    sliderRow(
+                        title: "Freq",
+                        value: Binding(
+                            get: { state.parametricEQ.bands[idx].frequencyHz },
+                            set: {
+                                state.parametricEQ.bands[idx].frequencyHz = $0
+                                state.selectedEQPreset = PresetStore.customOptionName
+                                onParamsChanged()
+                            }
+                        ),
+                        range: 30.0 ... 14000.0,
+                        unit: "Hz",
+                        decimals: 0
+                    )
+
+                    if band.filterType != .highPass {
+                        sliderRow(
+                            title: "Gain",
+                            value: Binding(
+                                get: { state.parametricEQ.bands[idx].gainDB },
+                                set: {
+                                    state.parametricEQ.bands[idx].gainDB = $0
+                                    state.selectedEQPreset = PresetStore.customOptionName
+                                    onParamsChanged()
+                                }
+                            ),
+                            range: -12.0 ... 12.0,
+                            unit: "dB"
+                        )
+                    }
+                }
+                .padding(8)
+                .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+            }
+        }
+    }
+
+    // MARK: - Compressor (4:1)
+
+    private var compressorControls: some View {
+        let getParams: () -> CompressorParameters = {
+            state.compressorStage1
+        }
+        let setParams: (CompressorParameters) -> Void = { updated in
+            state.compressorStage1 = updated
+            state.selectedComp1Preset = PresetStore.customOptionName
+            onParamsChanged()
+        }
+
+        return VStack(alignment: .leading, spacing: 12) {
+            Toggle("Bypass Compressor (4:1)", isOn: Binding(
+                get: { getParams().isBypassed },
+                set: { var p = getParams(); p.isBypassed = $0; setParams(p) }
+            ))
+
+            sliderRow(
+                title: "Threshold",
+                value: Binding(
+                    get: { getParams().thresholdDB },
+                    set: { var p = getParams(); p.thresholdDB = $0; setParams(p) }
+                ),
+                range: -45.0 ... -1.0,
+                unit: "dB"
+            )
+
+            sliderRow(
+                title: "Makeup Gain",
+                value: Binding(
+                    get: { getParams().makeupGainDB },
+                    set: { var p = getParams(); p.makeupGainDB = $0; setParams(p) }
+                ),
+                range: 0.0 ... 20.0,
+                unit: "dB"
+            )
+
+            sliderRow(
+                title: "Ratio",
+                value: Binding(
+                    get: { getParams().ratio },
+                    set: { var p = getParams(); p.ratio = $0; setParams(p) }
+                ),
+                range: 1.5 ... 16.0,
+                unit: ":1"
+            )
+
+            sliderRow(
+                title: "Attack",
+                value: Binding(
+                    get: { getParams().attackMs },
+                    set: { var p = getParams(); p.attackMs = $0; setParams(p) }
+                ),
+                range: 0.5 ... 80.0,
+                unit: "ms"
+            )
+
+            sliderRow(
+                title: "Release",
+                value: Binding(
+                    get: { getParams().releaseMs },
+                    set: { var p = getParams(); p.releaseMs = $0; setParams(p) }
+                ),
+                range: 10.0 ... 500.0,
+                unit: "ms"
+            )
+        }
+    }
+
+    // MARK: - Final Limiter
+
+    private var finalLimiterControls: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Toggle("Bypass Final Limiter", isOn: Binding(
+                get: { state.finalLimiter.isBypassed },
+                set: {
+                    state.finalLimiter.isBypassed = $0
+                    state.selectedFinalPreset = PresetStore.customOptionName
+                    onParamsChanged()
+                }
+            ))
+
+            sliderRow(
+                title: "Input Gain",
+                value: Binding(
+                    get: { state.finalLimiter.inputGainDB },
+                    set: {
+                        state.finalLimiter.inputGainDB = $0
+                        state.selectedFinalPreset = PresetStore.customOptionName
+                        onParamsChanged()
+                    }
+                ),
+                range: -12.0 ... 36.0,
+                unit: "dB"
+            )
+
+            sliderRow(
+                title: "Hard Ceiling",
+                value: Binding(
+                    get: { state.finalLimiter.ceilingDB },
+                    set: {
+                        state.finalLimiter.ceilingDB = $0
+                        state.selectedFinalPreset = PresetStore.customOptionName
+                        onParamsChanged()
+                    }
+                ),
+                range: -6.0 ... -0.1,
+                unit: "dB"
+            )
+
+            sliderRow(
+                title: "Attack",
+                value: Binding(
+                    get: { state.finalLimiter.attackMs },
+                    set: {
+                        state.finalLimiter.attackMs = $0
+                        state.selectedFinalPreset = PresetStore.customOptionName
+                        onParamsChanged()
+                    }
+                ),
+                range: 0.1 ... 10.0,
+                unit: "ms"
+            )
+
+            sliderRow(
+                title: "Release",
+                value: Binding(
+                    get: { state.finalLimiter.releaseMs },
+                    set: {
+                        state.finalLimiter.releaseMs = $0
+                        state.selectedFinalPreset = PresetStore.customOptionName
+                        onParamsChanged()
+                    }
+                ),
+                range: 5.0 ... 150.0,
+                unit: "ms"
+            )
+        }
+    }
+
+    private func sliderRow(
+        title: String,
+        value: Binding<Double>,
+        range: ClosedRange<Double>,
+        unit: String,
+        decimals: Int = 1
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(title)
+                    .font(.caption.weight(.medium))
+                Spacer()
+                Text(String(format: "%.\(decimals)f %@", value.wrappedValue, unit))
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
+            Slider(value: value, in: range)
+        }
+    }
+}
