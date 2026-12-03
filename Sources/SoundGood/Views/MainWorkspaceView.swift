@@ -330,11 +330,27 @@ struct MainWorkspaceView: View {
         .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 12))
     }
 
-    // MARK: - 3-Stage Signal Chain Strip
+    // MARK: - Signal Chain Strip
 
     private func signalChainStrip(chain: SignalChainState) -> some View {
         @Bindable var chain = chain
         return HStack(spacing: 10) {
+            moduleCard(
+                id: .denoiser,
+                selectedPreset: $chain.selectedDenoiserPreset,
+                presetNames: presetStore.denoiserPresets.map(\.name)
+            ) { presetName in
+                if let p = presetStore.denoiserPresets.first(where: { $0.name == presetName }) {
+                    var updated = p.parameters
+                    updated.isBypassed = chain.denoiser.isBypassed
+                    chain.denoiser = updated
+                    audioEngine?.syncParameters()
+                }
+            }
+
+            Image(systemName: "arrow.right")
+                .foregroundStyle(.secondary)
+
             moduleCard(
                 id: .parametricEQ,
                 selectedPreset: $chain.selectedEQPreset,
@@ -448,6 +464,7 @@ struct MainWorkspaceView: View {
 
     private func isModuleBypassed(_ id: ChainModuleID) -> Bool {
         switch id {
+        case .denoiser: return chainState.denoiser.isBypassed
         case .intakeLimiter: return chainState.intakeLimiter.isBypassed
         case .parametricEQ: return chainState.parametricEQ.isBypassed
         case .compressorStage1: return chainState.compressorStage1.isBypassed
@@ -457,6 +474,7 @@ struct MainWorkspaceView: View {
 
     private func toggleModuleBypass(_ id: ChainModuleID) {
         switch id {
+        case .denoiser: chainState.denoiser.isBypassed.toggle()
         case .intakeLimiter: chainState.intakeLimiter.isBypassed.toggle()
         case .parametricEQ: chainState.parametricEQ.isBypassed.toggle()
         case .compressorStage1: chainState.compressorStage1.isBypassed.toggle()

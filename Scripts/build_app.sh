@@ -11,9 +11,26 @@ TARGET="arm64-apple-macosx14.0"
 rm -rf "$OBJ_DIR" "$APP_DIR"
 mkdir -p "$OBJ_DIR" "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 
+echo "0. Compiling CRNNoise C library..."
+mkdir -p "$OBJ_DIR/crnnoise"
+(
+  cd "$OBJ_DIR/crnnoise"
+  clang -O3 -target "$TARGET" -isysroot "$SDK_PATH" \
+    -I "$ROOT_DIR/Sources/CRNNoise/include" \
+    -I "$ROOT_DIR/Sources/CRNNoise/src" \
+    -c "$ROOT_DIR/Sources/CRNNoise/src/celt_lpc.c" \
+       "$ROOT_DIR/Sources/CRNNoise/src/denoise.c" \
+       "$ROOT_DIR/Sources/CRNNoise/src/kiss_fft.c" \
+       "$ROOT_DIR/Sources/CRNNoise/src/pitch.c" \
+       "$ROOT_DIR/Sources/CRNNoise/src/rnn.c" \
+       "$ROOT_DIR/Sources/CRNNoise/src/rnn_data.c"
+  libtool -static -o "$OBJ_DIR/libCRNNoise.a" *.o
+)
+
 echo "1. Compiling SoundGoodCore..."
 swiftc -O -whole-module-optimization -parse-as-library \
   -target "$TARGET" -sdk "$SDK_PATH" \
+  -I "$ROOT_DIR/Sources/CRNNoise/include" \
   -module-name SoundGoodCore \
   -emit-module -emit-module-path "$OBJ_DIR/SoundGoodCore.swiftmodule" \
   -emit-object -o "$OBJ_DIR/SoundGoodCore.o" \
@@ -23,8 +40,10 @@ echo "2. Compiling SoundGood app..."
 swiftc -O -whole-module-optimization -parse-as-library \
   -target "$TARGET" -sdk "$SDK_PATH" \
   -I "$OBJ_DIR" \
+  -I "$ROOT_DIR/Sources/CRNNoise/include" \
   -module-name SoundGood \
   "$OBJ_DIR/SoundGoodCore.o" \
+  "$OBJ_DIR/libCRNNoise.a" \
   $(find "$ROOT_DIR/Sources/SoundGood" -name '*.swift') \
   -framework AppKit -framework AVFoundation -framework AVKit -framework AudioToolbox -framework Accelerate -framework SwiftUI \
   -o "$APP_DIR/Contents/MacOS/SoundGood"

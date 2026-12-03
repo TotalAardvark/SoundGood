@@ -38,6 +38,15 @@ final class SoundGoodCoreTests: XCTestCase {
     func testSignalChainPersistenceAndPeakGain() {
         SoundGoodVerification.verifySignalChainPersistenceAndPeakGain()
     }
+
+    func testDenoiserDirectDSP() {
+        SoundGoodVerification.verifyDenoiserDirectDSP()
+    }
+
+    @MainActor
+    func testDenoiserInChainOfflineRender() async throws {
+        try await SoundGoodVerification.verifyDenoiserInChainOfflineRender()
+    }
 }
 #endif
 
@@ -354,5 +363,105 @@ public enum SoundGoodVerification {
         assert(abs(state2.finalLimiter.inputGainDB - 8.5) < 0.001, "Expected limiter inputGainDB == 8.5, got \(state2.finalLimiter.inputGainDB)")
         assert(state2.compressorStage1.isBypassed == true, "Expected compressor bypass preserved after analysis")
         assert(state2.selectedEQPreset == "Warm Podcast", "Expected EQ preset preserved after analysis")
+    }
+
+    public static func verifyDenoiserDirectDSP() {
+        let processor = RNNoiseStereoProcessor()
+        let count = 480
+        var leftIn = [Float](repeating: 0, count: count)
+        var rightIn = [Float](repeating: 0, count: count)
+        var leftOut = [Float](repeating: 0, count: count)
+        var rightOut = [Float](repeating: 0, count: count)
+
+        for i in 0..<count {
+            leftIn[i] = 0.2 * sin(2.0 * .pi * 440.0 * Float(i) / 48000.0)
+            rightIn[i] = 0.1 * sin(2.0 * .pi * 880.0 * Float(i) / 48000.0)
+        }
+
+        // Test bypass preserves samples bit-identically
+        processor.process(
+            leftInput: leftIn,
+            leftOutput: &leftOut,
+            rightInput: rightIn,
+            rightOutput: &rightOut,
+            count: count,
+            isBypassed: true,
+            wetDryMix: 1.0,
+            maxAttenuationDB: -24.0,
+            vadThreshold: 0.15,
+            outputGainDB: 0.0,
+            stereoLinked: true
+        )
+        assert(leftOut == leftIn, "Denoiser bypass did not pass through left channel bit-identically")
+        assert(rightOut == rightIn, "Denoiser bypass did not pass through right channel bit-identically")
+
+        // Test active processing
+        processor.reset()
+        processor.process(
+            leftInput: leftIn,
+            leftOutput: &leftOut,
+            rightInput: rightIn,
+            rightOutput: &rightOut,
+            count: count,
+            isBypassed: false,
+            wetDryMix: 0.85,
+            maxAttenuationDB: -24.0,
+            vadThreshold: 0.15,
+            outputGainDB: 0.0,
+            stereoLinked: true
+        )
+        for i in 0..<count {
+            assert(!leftOut[i].isNaN && !leftOut[i].isInfinite, "Left channel output contains NaN or Inf at sample \(i)")
+            assert(!rightOut[i].isNaN && !rightOut[i].isInfinite, "Right channel output contains NaN or Inf at sample \(i)")
+        }
+        assert(processor.latestVAD >= 0.0 && processor.latestVAD <= 1.0, "VAD score \(processor.latestVAD) out of range [0.0, 1.0]")
+    }
+
+    @MainActor
+    public static func verifyDenoiserInChainOfflineRender() async throws {
+        let sampleRate = 48_000.0
+        let frameCount = AVAudioFrameCount(sampleRate * 0.5)
+        let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 2, interleaved: false)!
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount)!
+        buffer.frameLength = frameCount
+
+        let leftPtr = buffer.floatChannelData![0]
+        let rightPtr = buffer.floatChannelData![1]
+        for i in 0..<Int(frameCount) {
+            let tone = 0.4 * sin(2.0 * .pi * 440.0 * Float(i) / Float(sampleRate))
+            let noise = Float.random(in: -0.05...0.05)
+            leftPtr[i] = tone + noise
+            rightPtr[i] = tone * 0.8 + noise
+        }
+
+        let suiteName = "SoundGoodTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let state = SignalChainState(defaults: defaults)
+        state.denoiser.isBypassed = false
+        state.denoiser.wetDryMix = 0.85
+        state.denoiser.maxAttenuationDB = -20.0
+        state.denoiser.vadThreshold = 0.15
+        state.wetDryMix = 1.0
+        let engine = AudioChainEngine(state: state)
+
+        let rendered = try engine.renderOffline(buffer: buffer)
+        assert(rendered.frameLength == frameCount, "Rendered frame count mismatch with denoiser in chain")
+
+        var maxSample: Float = 0
+        let outL = rendered.floatChannelData![0]
+        let outR = rendered.floatChannelData![1]
+        for i in 0..<Int(rendered.frameLength) {
+            assert(!outL[i].isNaN && !outL[i].isInfinite, "NaN/Inf in outL at \(i)")
+            assert(!outR[i].isNaN && !outR[i].isInfinite, "NaN/Inf in outR at \(i)")
+            let absL = abs(outL[i])
+            let absR = abs(outR[i])
+            if absL > maxSample { maxSample = absL }
+            if absR > maxSample { maxSample = absR }
+        }
+        let maxDB = 20.0 * log10(Double(max(1e-9, maxSample)))
+        assert(maxDB <= -0.20, "Final limiter ceiling violated with denoiser: \(maxDB) dB")
+        assert(maxDB > -40.0, "Denoised output unexpectedly quiet: \(maxDB) dB")
     }
 }

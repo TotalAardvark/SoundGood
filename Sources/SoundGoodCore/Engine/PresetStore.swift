@@ -26,6 +26,14 @@ public final class PresetStore {
 
     // MARK: - Factory Presets
 
+    public let denoiserPresets: [ModulePreset<DenoiserParameters>] = [
+        ModulePreset(name: "Voice Focus (85%)", parameters: DenoiserParameters(wetDryMix: 0.85, maxAttenuationDB: -24.0, vadThreshold: 0.15, outputGainDB: 0.0, stereoLinked: true)),
+        ModulePreset(name: "Gentle Cleanup (60%)", parameters: DenoiserParameters(wetDryMix: 0.60, maxAttenuationDB: -15.0, vadThreshold: 0.05, outputGainDB: 0.0, stereoLinked: true)),
+        ModulePreset(name: "Heavy Suppression (100%)", parameters: DenoiserParameters(wetDryMix: 1.0, maxAttenuationDB: -36.0, vadThreshold: 0.25, outputGainDB: 1.0, stereoLinked: true)),
+        ModulePreset(name: "Subtle Studio (-12 dB)", parameters: DenoiserParameters(wetDryMix: 0.70, maxAttenuationDB: -12.0, vadThreshold: 0.10, outputGainDB: 0.0, stereoLinked: true)),
+        ModulePreset(name: "Bypassed", parameters: DenoiserParameters(isBypassed: true))
+    ]
+
     public let intakeLimiterPresets: [ModulePreset<LimiterParameters>] = [
         ModulePreset(name: "Auto Pop-Tamer", parameters: LimiterParameters(ceilingDB: -6.0, attackMs: 0.7, releaseMs: 25.0)),
         ModulePreset(name: "Gentle De-Spike (-3 dB)", parameters: LimiterParameters(ceilingDB: -3.0, attackMs: 1.0, releaseMs: 35.0)),

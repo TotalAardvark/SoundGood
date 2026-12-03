@@ -59,6 +59,10 @@ public final class AudioChainEngine {
         let wetMixer: AVAudioMixerNode
 
         // Tap mixers placed between stages so every module has clean Input & Output dB metering
+        let denoiserInTap: AVAudioMixerNode
+        let denoiserUnit: AVAudioUnitEffect
+        let denoiserOutTap: AVAudioMixerNode
+
         let intakeInTap: AVAudioMixerNode
         let intakeLimiter: AVAudioUnitEffect
         let intakePostGain: AVAudioMixerNode
@@ -85,8 +89,14 @@ public final class AudioChainEngine {
     }
 
     private func buildGraph(in targetEngine: AVAudioEngine, sourceNode: AVAudioNode, format: AVAudioFormat, installMeterTaps: Bool) -> ChainGraph {
+        RNNoiseAudioUnit.registerSubclassIfNeeded()
+
         let dryMixer = AVAudioMixerNode()
         let wetMixer = AVAudioMixerNode()
+
+        let denoiserInTap = AVAudioMixerNode()
+        let denoiserUnit = AVAudioUnitEffect(audioComponentDescription: RNNoiseAudioUnit.componentDescription)
+        let denoiserOutTap = AVAudioMixerNode()
 
         let intakeInTap = AVAudioMixerNode()
         let intakeLimiter = Self.makeAudioUnitEffect(subType: kAudioUnitSubType_PeakLimiter)
@@ -103,6 +113,7 @@ public final class AudioChainEngine {
 
         let nodes: [AVAudioNode] = [
             dryMixer, wetMixer,
+            denoiserInTap, denoiserUnit, denoiserOutTap,
             intakeInTap, intakeLimiter, intakePostGain,
             eqUnit, eqOutTap,
             comp1Unit, comp1OutTap,
@@ -117,10 +128,15 @@ public final class AudioChainEngine {
         let mainMixer = targetEngine.mainMixerNode
         let splitPoints = [
             AVAudioConnectionPoint(node: dryMixer, bus: 0),
-            AVAudioConnectionPoint(node: intakeInTap, bus: 0)
+            AVAudioConnectionPoint(node: denoiserInTap, bus: 0)
         ]
         targetEngine.connect(sourceNode, to: splitPoints, fromBus: 0, format: format)
         targetEngine.connect(dryMixer, to: mainMixer, format: format)
+
+        // Wet signal chain starts with Denoiser first, then continues into Intake Limiter, EQ, Comp, Final Limiter
+        targetEngine.connect(denoiserInTap, to: denoiserUnit, format: format)
+        targetEngine.connect(denoiserUnit, to: denoiserOutTap, format: format)
+        targetEngine.connect(denoiserOutTap, to: intakeInTap, format: format)
 
         targetEngine.connect(intakeInTap, to: intakeLimiter, format: format)
         targetEngine.connect(intakeLimiter, to: intakePostGain, format: format)
@@ -136,6 +152,9 @@ public final class AudioChainEngine {
         let built = ChainGraph(
             dryMixer: dryMixer,
             wetMixer: wetMixer,
+            denoiserInTap: denoiserInTap,
+            denoiserUnit: denoiserUnit,
+            denoiserOutTap: denoiserOutTap,
             intakeInTap: intakeInTap,
             intakeLimiter: intakeLimiter,
             intakePostGain: intakePostGain,
@@ -297,6 +316,10 @@ public final class AudioChainEngine {
             currentTimeSeconds = min(totalDurationSeconds, Double(currentFrame) / buffer.format.sampleRate)
         }
 
+        if let au = graph?.denoiserUnit.auAudioUnit as? RNNoiseAudioUnit {
+            state.denoiserVADActivity = Double(au.vadActivity)
+        }
+
         meterLock.lock()
         let snapshot = latestMeters
         meterLock.unlock()
@@ -369,6 +392,9 @@ public final class AudioChainEngine {
         graph.wetMixer.outputVolume = wet
         graph.dryMixer.outputVolume = 1.0 - wet
 
+        // 0. Voice Denoiser (RNNoise)
+        applyDenoiser(state.denoiser, unit: graph.denoiserUnit)
+
         // 1. Intake Limiter
         applyLimiter(state.intakeLimiter, unit: graph.intakeLimiter, postGain: graph.intakePostGain)
 
@@ -393,6 +419,20 @@ public final class AudioChainEngine {
 
         // 4. Final Hard Limiter (-0.3 dB)
         applyLimiter(state.finalLimiter, unit: graph.finalLimiter, postGain: graph.finalPostGain)
+    }
+
+    private func applyDenoiser(_ params: DenoiserParameters, unit: AVAudioUnitEffect) {
+        unit.bypass = params.isBypassed
+        if let au = unit.auAudioUnit as? RNNoiseAudioUnit {
+            au.updateParameters(RNNoiseAudioUnit.Parameters(
+                isBypassed: params.isBypassed,
+                wetDryMix: Float(params.wetDryMix),
+                maxAttenuationDB: Float(params.maxAttenuationDB),
+                vadThreshold: Float(params.vadThreshold),
+                outputGainDB: Float(params.outputGainDB),
+                stereoLinked: params.stereoLinked
+            ))
+        }
     }
 
     private func applyLimiter(_ params: LimiterParameters, unit: AVAudioUnitEffect, postGain: AVAudioMixerNode) {
@@ -438,6 +478,12 @@ public final class AudioChainEngine {
     private func installTaps(on graph: ChainGraph, format: AVAudioFormat) {
         let tapSize: AVAudioFrameCount = 1024
 
+        installPeakTap(on: graph.denoiserInTap, format: format, size: tapSize) { [weak self] db in
+            self?.updateMeter(.denoiser, isInput: true, db: db)
+        }
+        installPeakTap(on: graph.denoiserOutTap, format: format, size: tapSize) { [weak self] db in
+            self?.updateMeter(.denoiser, isInput: false, db: db)
+        }
         installPeakTap(on: graph.intakeInTap, format: format, size: tapSize) { [weak self] db in
             self?.updateMeter(.intakeLimiter, isInput: true, db: db)
         }

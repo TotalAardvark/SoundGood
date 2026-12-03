@@ -37,6 +37,8 @@ struct ModuleCustomSheet: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
                         switch moduleID {
+                        case .denoiser:
+                            denoiserControls
                         case .intakeLimiter:
                             intakeLimiterControls
                         case .parametricEQ:
@@ -53,6 +55,120 @@ struct ModuleCustomSheet: View {
         }
         .padding(20)
         .frame(width: 560, height: 380)
+    }
+
+    // MARK: - Voice Denoiser (RNNoise)
+
+    private var denoiserControls: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Toggle("Bypass Voice Denoiser", isOn: Binding(
+                get: { state.denoiser.isBypassed },
+                set: {
+                    state.denoiser.isBypassed = $0
+                    state.selectedDenoiserPreset = PresetStore.customOptionName
+                    onParamsChanged()
+                }
+            ))
+
+            // Speech Presence live VAD meter
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Speech Activity")
+                        .font(.caption.weight(.medium))
+                    Spacer()
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(state.denoiserVADActivity > 0.15 ? Color.green : Color.secondary.opacity(0.4))
+                            .frame(width: 8, height: 8)
+                        Text(String(format: "%d%%", Int(state.denoiserVADActivity * 100)))
+                            .font(.system(.caption, design: .monospaced))
+                            .foregroundStyle(state.denoiserVADActivity > 0.15 ? Color.green : Color.secondary)
+                    }
+                }
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        RoundedRectangle(cornerRadius: 3)
+                            .fill(Color.secondary.opacity(0.2))
+                        RoundedRectangle(cornerRadius: 3)
+                            .fill(LinearGradient(colors: [.teal, .green], startPoint: .leading, endPoint: .trailing))
+                            .frame(width: geo.size.width * CGFloat(max(0.0, min(1.0, state.denoiserVADActivity))))
+                    }
+                }
+                .frame(height: 6)
+            }
+            .padding(.vertical, 2)
+
+            sliderRow(
+                title: "Denoise Mix (Wet/Dry)",
+                value: Binding(
+                    get: { state.denoiser.wetDryMix * 100.0 },
+                    set: {
+                        state.denoiser.wetDryMix = $0 / 100.0
+                        state.selectedDenoiserPreset = PresetStore.customOptionName
+                        onParamsChanged()
+                    }
+                ),
+                range: 0.0 ... 100.0,
+                unit: "%",
+                decimals: 0
+            )
+
+            sliderRow(
+                title: "Max Attenuation (Noise Floor Clamp)",
+                value: Binding(
+                    get: { state.denoiser.maxAttenuationDB },
+                    set: {
+                        state.denoiser.maxAttenuationDB = $0
+                        state.selectedDenoiserPreset = PresetStore.customOptionName
+                        onParamsChanged()
+                    }
+                ),
+                range: -40.0 ... -6.0,
+                unit: "dB",
+                decimals: 1
+            )
+
+            sliderRow(
+                title: "Speech Sensitivity (VAD Threshold)",
+                value: Binding(
+                    get: { state.denoiser.vadThreshold * 100.0 },
+                    set: {
+                        state.denoiser.vadThreshold = $0 / 100.0
+                        state.selectedDenoiserPreset = PresetStore.customOptionName
+                        onParamsChanged()
+                    }
+                ),
+                range: 0.0 ... 50.0,
+                unit: "%",
+                decimals: 0
+            )
+
+            sliderRow(
+                title: "Makeup Gain",
+                value: Binding(
+                    get: { state.denoiser.outputGainDB },
+                    set: {
+                        state.denoiser.outputGainDB = $0
+                        state.selectedDenoiserPreset = PresetStore.customOptionName
+                        onParamsChanged()
+                    }
+                ),
+                range: -12.0 ... 12.0,
+                unit: "dB",
+                decimals: 1
+            )
+
+            Toggle("Link Stereo Channels (Voice Centered)", isOn: Binding(
+                get: { state.denoiser.stereoLinked },
+                set: {
+                    state.denoiser.stereoLinked = $0
+                    state.selectedDenoiserPreset = PresetStore.customOptionName
+                    onParamsChanged()
+                }
+            ))
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
     }
 
     // MARK: - Intake Limiter

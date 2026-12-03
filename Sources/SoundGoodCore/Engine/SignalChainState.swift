@@ -4,6 +4,7 @@ import Observation
 // MARK: - Module Identifiers
 
 public enum ChainModuleID: String, CaseIterable, Identifiable, Sendable {
+    case denoiser
     case intakeLimiter
     case parametricEQ
     case compressorStage1
@@ -13,6 +14,7 @@ public enum ChainModuleID: String, CaseIterable, Identifiable, Sendable {
 
     public var displayName: String {
         switch self {
+        case .denoiser: return "Voice Denoiser"
         case .intakeLimiter: return "Intake Limiter"
         case .parametricEQ: return "Parametric EQ"
         case .compressorStage1: return "Compressor (4:1)"
@@ -22,6 +24,7 @@ public enum ChainModuleID: String, CaseIterable, Identifiable, Sendable {
 
     public var shortName: String {
         switch self {
+        case .denoiser: return "Denoiser"
         case .intakeLimiter: return "Intake"
         case .parametricEQ: return "Para EQ"
         case .compressorStage1: return "Comp 4:1"
@@ -31,6 +34,31 @@ public enum ChainModuleID: String, CaseIterable, Identifiable, Sendable {
 }
 
 // MARK: - Per-Module Parameter Structs
+
+public struct DenoiserParameters: Equatable, Codable, Sendable {
+    public var isBypassed: Bool
+    public var wetDryMix: Double // 0.0 ... 1.0 (e.g. 0.85 = 85% wet)
+    public var maxAttenuationDB: Double // -40.0 ... -6.0 dB noise floor clamp
+    public var vadThreshold: Double // 0.0 ... 1.0 speech detection sensitivity
+    public var outputGainDB: Double // -12.0 ... +12.0 dB makeup gain
+    public var stereoLinked: Bool // link speech detection across L/R
+
+    public init(
+        isBypassed: Bool = false,
+        wetDryMix: Double = 0.85,
+        maxAttenuationDB: Double = -24.0,
+        vadThreshold: Double = 0.15,
+        outputGainDB: Double = 0.0,
+        stereoLinked: Bool = true
+    ) {
+        self.isBypassed = isBypassed
+        self.wetDryMix = wetDryMix
+        self.maxAttenuationDB = maxAttenuationDB
+        self.vadThreshold = vadThreshold
+        self.outputGainDB = outputGainDB
+        self.stereoLinked = stereoLinked
+    }
+}
 
 public struct LimiterParameters: Equatable, Codable, Sendable {
     public var isBypassed: Bool
@@ -224,10 +252,12 @@ private struct PersistedSignalChain: Codable {
     var vocalBoost: Double
     var volumeBoost: Double
     var wetDryMix: Double
+    var denoiser: DenoiserParameters?
     var intakeLimiter: LimiterParameters
     var parametricEQ: ParametricEQParameters
     var compressorStage1: CompressorParameters
     var finalLimiter: LimiterParameters
+    var selectedDenoiserPreset: String?
     var selectedIntakePreset: String
     var selectedEQPreset: String
     var selectedComp1Preset: String
@@ -279,6 +309,12 @@ public final class SignalChainState {
     public var measuredPeakDB: Double = -1.0
 
     // Signal Chain Modules
+    public var denoiser = DenoiserParameters() {
+        didSet {
+            guard !isRestoring else { return }
+            saveToDefaults()
+        }
+    }
     public var intakeLimiter = LimiterParameters(isBypassed: true, ceilingDB: -6.0, attackMs: 0.7, releaseMs: 25.0) {
         didSet {
             guard !isRestoring else { return }
@@ -305,6 +341,12 @@ public final class SignalChainState {
     }
 
     // Selected Preset Names ("Custom..." when user tweaks manually)
+    public var selectedDenoiserPreset: String = "Voice Focus (85%)" {
+        didSet {
+            guard !isRestoring else { return }
+            saveToDefaults()
+        }
+    }
     public var selectedIntakePreset: String = "Auto Pop-Tamer" {
         didSet {
             guard !isRestoring else { return }
@@ -330,6 +372,9 @@ public final class SignalChainState {
         }
     }
 
+    // Live speech detection activity from denoiser (0.0 ... 1.0)
+    public var denoiserVADActivity: Double = 0.0
+
     // Live per-module input/output dB meters
     public var meters: [ChainModuleID: ModuleMeterReading] = Dictionary(
         uniqueKeysWithValues: ChainModuleID.allCases.map { ($0, ModuleMeterReading()) }
@@ -345,10 +390,12 @@ public final class SignalChainState {
             self.vocalBoost = saved.vocalBoost
             self.volumeBoost = saved.volumeBoost
             self.wetDryMix = saved.wetDryMix
+            if let d = saved.denoiser { self.denoiser = d }
             self.intakeLimiter = saved.intakeLimiter
             self.parametricEQ = saved.parametricEQ
             self.compressorStage1 = saved.compressorStage1
             self.finalLimiter = saved.finalLimiter
+            if let dp = saved.selectedDenoiserPreset { self.selectedDenoiserPreset = dp }
             self.selectedIntakePreset = saved.selectedIntakePreset
             self.selectedEQPreset = saved.selectedEQPreset
             self.selectedComp1Preset = saved.selectedComp1Preset
@@ -367,10 +414,12 @@ public final class SignalChainState {
             vocalBoost: vocalBoost,
             volumeBoost: volumeBoost,
             wetDryMix: wetDryMix,
+            denoiser: denoiser,
             intakeLimiter: intakeLimiter,
             parametricEQ: parametricEQ,
             compressorStage1: compressorStage1,
             finalLimiter: finalLimiter,
+            selectedDenoiserPreset: selectedDenoiserPreset,
             selectedIntakePreset: selectedIntakePreset,
             selectedEQPreset: selectedEQPreset,
             selectedComp1Preset: selectedComp1Preset,
