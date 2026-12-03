@@ -5,24 +5,49 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct MainWorkspaceView: View {
-    @State private var chainState = SignalChainState()
+    @State private var fallbackChainState = SignalChainState()
     @State private var presetStore = PresetStore()
     @State private var exportOptionsStore = ExportOptionsStore()
     @State private var audioEngine: AudioChainEngine?
 
-    @State private var sourceURL: URL?
-    @State private var analysis: AudioAnalysisResult?
+    @State private var batchItems: [BatchItem] = []
+    @State private var selectedItemID: UUID?
     @State private var videoPlayer: AVPlayer?
     @State private var isAnalyzing = false
     @State private var errorMessage: String?
 
     @State private var selectedCustomModule: ChainModuleID?
     @State private var showExportScreen = false
+    @State private var showExportCompletedSheet = false
     @State private var isExporting = false
     @State private var exportProgress: Double = 0.0
     @State private var exportStatusMessage: String?
     @State private var isDropTargeted = false
     @State private var keyMonitor: Any?
+
+    private var selectedItem: BatchItem? {
+        batchItems.first(where: { $0.id == selectedItemID }) ?? batchItems.first
+    }
+
+    private var isBatchMode: Bool {
+        batchItems.count > 1
+    }
+
+    private var chainState: SignalChainState {
+        selectedItem?.chainState ?? fallbackChainState
+    }
+
+    private var sourceURL: URL? {
+        selectedItem?.url
+    }
+
+    private var analysis: AudioAnalysisResult? {
+        selectedItem?.analysis
+    }
+
+    private var allItemsAnalyzed: Bool {
+        !batchItems.isEmpty && batchItems.allSatisfy { $0.analysisState == .ready }
+    }
 
     private var engine: AudioChainEngine {
         if let audioEngine { return audioEngine }
@@ -36,6 +61,7 @@ struct MainWorkspaceView: View {
                 ExportOptionsView(
                     sourceURL: sourceURL,
                     analysis: analysis,
+                    batchItems: batchItems,
                     optionsStore: exportOptionsStore,
                     isExporting: isExporting,
                     exportProgress: exportProgress,
@@ -45,12 +71,51 @@ struct MainWorkspaceView: View {
                         showExportScreen = false
                     },
                     onConfirmExport: { destinationURL in
-                        runExport(sourceURL: sourceURL, destinationURL: destinationURL)
+                        if isBatchMode {
+                            runBatchExport()
+                        } else {
+                            runExport(sourceURL: sourceURL, destinationURL: destinationURL)
+                        }
                     }
                 )
             } else {
                 editorScreen
             }
+        }
+        .sheet(isPresented: $showExportCompletedSheet) {
+            VStack(spacing: 20) {
+                HStack(spacing: 10) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 28))
+                        .foregroundStyle(.green)
+                    Text("Export Completed")
+                        .font(.title2.weight(.semibold))
+                }
+
+                HStack(spacing: 12) {
+                    Button("Select more files") {
+                        showExportCompletedSheet = false
+                        showExportScreen = false
+                        exportStatusMessage = nil
+                        audioEngine?.stop()
+                        videoPlayer?.pause()
+                        videoPlayer = nil
+                        batchItems.removeAll()
+                        selectedItemID = nil
+                    }
+                    .buttonStyle(.borderedProminent)
+
+                    Button("Quit") {
+                        showExportCompletedSheet = false
+                        DispatchQueue.main.async {
+                            NSApp.terminate(nil)
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+            .padding(28)
+            .frame(minWidth: 320)
         }
         .onAppear {
             if audioEngine == nil {
@@ -100,13 +165,23 @@ struct MainWorkspaceView: View {
                 ScrollView {
                     VStack(spacing: 16) {
                         mediaAndWaveformSection(analysis: analysis)
-                        macroControlDeck
-                        signalChainStrip
+                        macroControlDeck(chain: chainState)
+                        signalChainStrip(chain: chainState)
                     }
                     .padding(18)
                 }
             } else {
                 emptyDropZone
+            }
+
+            if isBatchMode && !showExportScreen {
+                Divider()
+                BatchFilmstripView(
+                    items: batchItems,
+                    selectedID: selectedItem?.id,
+                    onSelect: { selectItem($0) },
+                    onRemove: { removeItem($0) }
+                )
             }
 
             Divider()
@@ -257,17 +332,18 @@ struct MainWorkspaceView: View {
 
     // MARK: - 3-Stage Signal Chain Strip
 
-    private var signalChainStrip: some View {
-        HStack(spacing: 10) {
+    private func signalChainStrip(chain: SignalChainState) -> some View {
+        @Bindable var chain = chain
+        return HStack(spacing: 10) {
             moduleCard(
                 id: .parametricEQ,
-                selectedPreset: $chainState.selectedEQPreset,
+                selectedPreset: $chain.selectedEQPreset,
                 presetNames: presetStore.eqPresets.map(\.name)
             ) { presetName in
                 if let p = presetStore.eqPresets.first(where: { $0.name == presetName }) {
                     var updated = p.parameters
-                    updated.isBypassed = chainState.parametricEQ.isBypassed
-                    chainState.parametricEQ = updated
+                    updated.isBypassed = chain.parametricEQ.isBypassed
+                    chain.parametricEQ = updated
                     audioEngine?.syncParameters()
                 }
             }
@@ -277,13 +353,13 @@ struct MainWorkspaceView: View {
 
             moduleCard(
                 id: .compressorStage1,
-                selectedPreset: $chainState.selectedComp1Preset,
+                selectedPreset: $chain.selectedComp1Preset,
                 presetNames: presetStore.comp1Presets.map(\.name)
             ) { presetName in
                 if let p = presetStore.comp1Presets.first(where: { $0.name == presetName }) {
                     var updated = p.parameters
-                    updated.isBypassed = chainState.compressorStage1.isBypassed
-                    chainState.compressorStage1 = updated
+                    updated.isBypassed = chain.compressorStage1.isBypassed
+                    chain.compressorStage1 = updated
                     audioEngine?.syncParameters()
                 }
             }
@@ -293,14 +369,14 @@ struct MainWorkspaceView: View {
 
             moduleCard(
                 id: .finalLimiter,
-                selectedPreset: $chainState.selectedFinalPreset,
+                selectedPreset: $chain.selectedFinalPreset,
                 presetNames: presetStore.finalLimiterPresets.map(\.name)
             ) { presetName in
                 if let p = presetStore.finalLimiterPresets.first(where: { $0.name == presetName }) {
                     var updated = p.parameters
-                    updated.inputGainDB = chainState.finalLimiter.inputGainDB
-                    updated.isBypassed = chainState.finalLimiter.isBypassed
-                    chainState.finalLimiter = updated
+                    updated.inputGainDB = chain.finalLimiter.inputGainDB
+                    updated.isBypassed = chain.finalLimiter.isBypassed
+                    chain.finalLimiter = updated
                     audioEngine?.syncParameters()
                 }
             }
@@ -391,32 +467,33 @@ struct MainWorkspaceView: View {
 
     // MARK: - 4 Macro Controls
 
-    private var macroControlDeck: some View {
-        HStack(spacing: 14) {
+    private func macroControlDeck(chain: SignalChainState) -> some View {
+        @Bindable var chain = chain
+        return HStack(spacing: 14) {
             MacroKnobView(
                 title: "Bass Boost",
                 subtitle: "80Hz Cut + 300Hz Shelf",
-                value: $chainState.bassBoost,
+                value: $chain.bassBoost,
                 accentColor: .orange
             ) {
-                chainState.selectedEQPreset = PresetStore.customOptionName
+                chain.selectedEQPreset = PresetStore.customOptionName
                 audioEngine?.syncParameters()
             }
 
             MacroKnobView(
                 title: "Vocal Boost",
                 subtitle: "1.5–2.5 kHz Presence",
-                value: $chainState.vocalBoost,
+                value: $chain.vocalBoost,
                 accentColor: .cyan
             ) {
-                chainState.selectedEQPreset = PresetStore.customOptionName
+                chain.selectedEQPreset = PresetStore.customOptionName
                 audioEngine?.syncParameters()
             }
 
             MacroKnobView(
                 title: "Volume Boost",
                 subtitle: "4:1 Comp & Makeup",
-                value: $chainState.volumeBoost,
+                value: $chain.volumeBoost,
                 accentColor: .green
             ) {
                 audioEngine?.syncParameters()
@@ -425,10 +502,10 @@ struct MainWorkspaceView: View {
             MacroKnobView(
                 title: "Wet / Dry",
                 subtitle: "Click to Toggle",
-                value: $chainState.wetDryMix,
+                value: $chain.wetDryMix,
                 accentColor: .purple,
                 onTap: {
-                    chainState.wetDryMix = chainState.wetDryMix > 0.5 ? 0.0 : 1.0
+                    chain.wetDryMix = chain.wetDryMix > 0.5 ? 0.0 : 1.0
                     audioEngine?.syncParameters()
                 }
             ) {
@@ -441,7 +518,7 @@ struct MainWorkspaceView: View {
 
     private var bottomFooterBar: some View {
         HStack {
-            Text(analysis == nil ? "Open or drop a media file to begin" : "Ready to export")
+            Text(footerStatusText)
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
@@ -457,68 +534,216 @@ struct MainWorkspaceView: View {
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
-            .disabled(sourceURL == nil || analysis == nil)
+            .disabled(sourceURL == nil || analysis == nil || (isBatchMode && !allItemsAnalyzed))
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 14)
+    }
+
+    private var footerStatusText: String {
+        if batchItems.isEmpty || analysis == nil {
+            return "Open or drop a media file to begin"
+        }
+        if isBatchMode {
+            let readyCount = batchItems.filter { $0.analysisState == .ready }.count
+            if readyCount < batchItems.count {
+                return "Analyzing \(readyCount) of \(batchItems.count) files..."
+            }
+            return "\(batchItems.count) files ready to export"
+        }
+        return "Ready to export"
     }
 
     // MARK: - Actions
 
     private func openFileDialog() {
         let panel = NSOpenPanel()
-        panel.allowsMultipleSelection = false
+        panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
         panel.allowedContentTypes = [.movie, .mpeg4Movie, .quickTimeMovie, .audio, .wav, .mp3, .mpeg4Audio, .aiff]
-        if panel.runModal() == .OK, let url = panel.url {
-            loadMedia(url: url)
+        if panel.runModal() == .OK, !panel.urls.isEmpty {
+            enqueueFiles(urls: panel.urls)
         }
     }
 
     private func handleDrop(providers: [NSItemProvider]) -> Bool {
-        guard let provider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }) else {
-            return false
-        }
-        provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-            guard let data = item as? Data,
-                  let url = URL(dataRepresentation: data, relativeTo: nil) else { return }
-            Task { @MainActor in
-                loadMedia(url: url)
+        let fileProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
+        guard !fileProviders.isEmpty else { return false }
+
+        Task { @MainActor in
+            var urls: [URL] = []
+            for provider in fileProviders {
+                let url: URL? = await withCheckedContinuation { continuation in
+                    provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                        guard let data = item as? Data,
+                              let url = URL(dataRepresentation: data, relativeTo: nil) else {
+                            continuation.resume(returning: nil)
+                            return
+                        }
+                        continuation.resume(returning: url)
+                    }
+                }
+                if let url {
+                    urls.append(url)
+                }
+            }
+            if !urls.isEmpty {
+                enqueueFiles(urls: urls)
             }
         }
         return true
     }
 
-    private func loadMedia(url: URL) {
+    private func enqueueFiles(urls: [URL]) {
+        let existingStandardized = Set(batchItems.map { $0.url.standardizedFileURL })
+        var newItems: [BatchItem] = []
+
+        for url in urls {
+            let std = url.standardizedFileURL
+            if !existingStandardized.contains(std) && !newItems.contains(where: { $0.url.standardizedFileURL == std }) {
+                newItems.append(BatchItem(url: url, persistsChanges: false))
+            }
+        }
+
+        if newItems.isEmpty {
+            // If user dropped a duplicate of an existing file, select it if single drop
+            if urls.count == 1, let firstURL = urls.first,
+               let match = batchItems.first(where: { $0.url.standardizedFileURL == firstURL.standardizedFileURL }) {
+                selectItem(match)
+            }
+            return
+        }
+
+        let wasEmpty = batchItems.isEmpty
+        batchItems.append(contentsOf: newItems)
+
+        // Single-file mode persists changes; batch mode does not overwrite saved defaults
+        let shouldPersist = batchItems.count <= 1
+        for item in batchItems {
+            item.chainState.persistsChanges = shouldPersist
+        }
+
+        errorMessage = nil
+        if wasEmpty, let first = newItems.first {
+            selectedItemID = first.id
+            isAnalyzing = true
+        }
+
+        analyzePendingItems(newItems)
+    }
+
+    private func analyzePendingItems(_ items: [BatchItem]) {
+        Task { @MainActor in
+            let maxConcurrent = 2
+            var index = 0
+
+            await withTaskGroup(of: Void.self) { group in
+                while index < items.count && index < maxConcurrent {
+                    let item = items[index]
+                    index += 1
+                    group.addTask { @MainActor in
+                        await self.analyzeItem(item)
+                    }
+                }
+
+                while await group.next() != nil {
+                    if index < items.count {
+                        let item = items[index]
+                        index += 1
+                        group.addTask { @MainActor in
+                            await self.analyzeItem(item)
+                        }
+                    }
+                }
+            }
+            isAnalyzing = false
+        }
+    }
+
+    private func analyzeItem(_ item: BatchItem) async {
+        item.analysisState = .analyzing
+        async let thumbTask = ThumbnailGenerator.generate(for: item.url)
+
+        do {
+            let result = try await AudioAnalyzer.analyze(url: item.url)
+            let thumb = await thumbTask
+            item.thumbnail = thumb
+            item.chainState.configureFromAnalysis(result)
+            item.analysis = result
+            item.analysisState = .ready
+
+            if selectedItem?.id == item.id {
+                try await loadActiveItemIntoPlayers(item)
+            }
+        } catch {
+            let thumb = await thumbTask
+            item.thumbnail = thumb
+            item.analysisState = .failed(error.localizedDescription)
+            if selectedItem?.id == item.id {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func selectItem(_ item: BatchItem) {
+        guard selectedItemID != item.id else { return }
         audioEngine?.stop()
         videoPlayer?.pause()
         videoPlayer = nil
-        sourceURL = url
-        analysis = nil
+        selectedItemID = item.id
         errorMessage = nil
-        isAnalyzing = true
 
-        Task { @MainActor in
-            do {
-                let result = try await AudioAnalyzer.analyze(url: url)
-                chainState.configureFromAnalysis(result)
-                exportOptionsStore.configureForInput(hasVideoTrack: result.hasVideoTrack)
-
-                if audioEngine == nil {
-                    audioEngine = AudioChainEngine(state: chainState)
-                }
-                try await audioEngine?.load(url: url)
-
-                if result.hasVideoTrack {
-                    let player = AVPlayer(url: url)
-                    player.isMuted = true
-                    videoPlayer = player
-                }
-                analysis = result
-            } catch {
-                errorMessage = error.localizedDescription
+        if item.analysisState == .ready {
+            Task { @MainActor in
+                try? await loadActiveItemIntoPlayers(item)
             }
-            isAnalyzing = false
+        } else if case .failed(let msg) = item.analysisState {
+            errorMessage = msg
+        }
+    }
+
+    private func removeItem(_ item: BatchItem) {
+        let wasSelected = (selectedItem?.id == item.id)
+        batchItems.removeAll { $0.id == item.id }
+
+        let shouldPersist = batchItems.count <= 1
+        for remaining in batchItems {
+            remaining.chainState.persistsChanges = shouldPersist
+        }
+
+        if batchItems.isEmpty {
+            audioEngine?.stop()
+            videoPlayer?.pause()
+            videoPlayer = nil
+            selectedItemID = nil
+            errorMessage = nil
+        } else if wasSelected, let nextItem = batchItems.first {
+            selectedItemID = nextItem.id
+            if nextItem.analysisState == .ready {
+                Task { @MainActor in
+                    try? await loadActiveItemIntoPlayers(nextItem)
+                }
+            }
+        }
+    }
+
+    private func loadActiveItemIntoPlayers(_ item: BatchItem) async throws {
+        guard let result = item.analysis else { return }
+        exportOptionsStore.configureForInput(hasVideoTrack: result.hasVideoTrack)
+
+        if audioEngine == nil {
+            audioEngine = AudioChainEngine(state: item.chainState)
+        } else {
+            audioEngine?.setState(item.chainState)
+        }
+        try await audioEngine?.load(url: item.url)
+
+        if result.hasVideoTrack {
+            let player = AVPlayer(url: item.url)
+            player.isMuted = true
+            videoPlayer = player
+        } else {
+            videoPlayer = nil
         }
     }
 
@@ -569,8 +794,71 @@ struct MainWorkspaceView: View {
                 )
                 exportOptionsStore.commitUsedSettings()
                 exportStatusMessage = "Exported to \(outputURL.lastPathComponent)"
+                showExportCompletedSheet = true
             } catch {
                 exportStatusMessage = "Error: \(error.localizedDescription)"
+            }
+            isExporting = false
+        }
+    }
+
+    private func runBatchExport() {
+        guard let audioEngine else { return }
+        isExporting = true
+        exportProgress = 0.0
+        exportStatusMessage = "Exporting 1 of \(batchItems.count)..."
+        let baseSettings = exportOptionsStore.currentSettings
+        let saveFolder = exportOptionsStore.selectedSaveFolderPath
+
+        for item in batchItems {
+            item.exportState = .pending
+        }
+
+        Task { @MainActor in
+            var completedCount = 0
+            var failedCount = 0
+
+            for (idx, item) in batchItems.enumerated() {
+                exportStatusMessage = "Exporting \(idx + 1) of \(batchItems.count): \(item.filename)"
+                item.exportState = .exporting(0.0)
+                audioEngine.setState(item.chainState)
+
+                var itemSettings = baseSettings
+                if item.analysis?.hasVideoTrack == false {
+                    itemSettings.audioOnly = true
+                }
+
+                do {
+                    let outputURL = try await VideoExporter.export(
+                        sourceURL: item.url,
+                        destinationURL: nil,
+                        saveFolderPath: saveFolder,
+                        settings: itemSettings,
+                        engine: audioEngine,
+                        onProgress: { progress in
+                            Task { @MainActor in
+                                item.exportState = .exporting(progress)
+                                exportProgress = (Double(idx) + progress) / Double(max(1, batchItems.count))
+                            }
+                        }
+                    )
+                    item.exportState = .completed(outputURL)
+                    completedCount += 1
+                } catch {
+                    item.exportState = .failed(error.localizedDescription)
+                    failedCount += 1
+                }
+            }
+
+            if let current = selectedItem {
+                audioEngine.setState(current.chainState)
+            }
+
+            if failedCount == 0 {
+                exportStatusMessage = "Exported \(completedCount) files"
+                showExportCompletedSheet = true
+            } else {
+                exportStatusMessage = "Error: \(failedCount) of \(batchItems.count) exports failed"
             }
             isExporting = false
         }

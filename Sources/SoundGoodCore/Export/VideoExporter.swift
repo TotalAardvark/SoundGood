@@ -91,21 +91,35 @@ public enum VideoSizeReduction: String, CaseIterable, Codable, Sendable, Identif
         let hasKnownSourceBitrate = inputBitrateBps.isFinite && inputBitrateBps > 0
         let sourceBps = hasKnownSourceBitrate ? inputBitrateBps : 6_000_000.0
 
+        // 1. Lowest: 720p baseline (~2.2-2.4 Mbps at 720p30, scaled down if resolution < 720p)
+        let lowestPixelCap = 1280.0 * 720.0
+        let lowestPixels = min(targetPixels, lowestPixelCap)
+        let lowestBaseline = 2_300_000.0 * fpsFactor * (lowestPixels / lowestPixelCap)
+        let lowestFloor = targetPixels * 30.0 * fpsFactor * 0.030
+        let lowestCap = scale >= 1.0 ? min(sourceBps * 0.60, lowestBaseline) : lowestBaseline
+        let lowestDesired = max(lowestFloor, lowestCap)
+
+        // 2. Lower: 1080p baseline (~4.0 Mbps at 1080p30), strictly >= 1.35x lowestDesired
+        let lowerPixelCap = 1920.0 * 1080.0
+        let lowerPixels = min(targetPixels, lowerPixelCap)
+        let lowerBaseline = 4_000_000.0 * fpsFactor * (lowerPixels / lowerPixelCap)
+        let lowerFloor = targetPixels * 30.0 * fpsFactor * 0.038
+        let lowerDesired = max(lowerFloor, lowerBaseline, lowestDesired * 1.35)
+
+        // 3. Low: native resolution, strictly >= 1.25x lowerDesired
+        let lowFloor = targetPixels * 30.0 * fpsFactor * 0.045
+        let lowDesired = max(lowFloor, sourceBps * 0.42, lowerDesired * 1.25)
+
         let desiredBps: Double
         switch self {
         case .off:
             desiredBps = sourceBps
         case .low:
-            let floorBps = targetPixels * 30.0 * fpsFactor * 0.045
-            desiredBps = max(floorBps, sourceBps * 0.42)
+            desiredBps = lowDesired
         case .lower:
-            let floorBps = targetPixels * 30.0 * fpsFactor * 0.038
-            let baseline1080 = 4_000_000.0 * fpsFactor * (targetPixels / (1920.0 * 1080.0))
-            desiredBps = max(floorBps, baseline1080)
+            desiredBps = lowerDesired
         case .lowest:
-            let floorBps = targetPixels * 30.0 * fpsFactor * 0.030
-            let baseline720 = 2_400_000.0 * fpsFactor * (targetPixels / (1280.0 * 720.0))
-            desiredBps = max(floorBps, baseline720)
+            desiredBps = lowestDesired
         }
 
         // Source-bitrate guard: avoid inflating bitrate above the source.
@@ -152,7 +166,8 @@ public enum VideoSizeReduction: String, CaseIterable, Codable, Sendable, Identif
         let bytes: Double
         if let targetBps = plan.targetBitrateBps {
             let audioBps = 256_000.0
-            bytes = max(0, durationSeconds) * (Double(targetBps) + audioBps) / 8.0
+            let rawBytes = max(0, durationSeconds) * (Double(targetBps) + audioBps) / 8.0
+            bytes = inputFileSizeBytes > 0 ? min(Double(inputFileSizeBytes), rawBytes) : rawBytes
         } else {
             bytes = Double(max(0, inputFileSizeBytes))
         }
@@ -286,7 +301,18 @@ public enum VideoExporter {
         if settings.overwriteOriginal {
             return dir.appendingPathComponent("\(baseName).\(ext)")
         } else {
-            return uniqueURL(in: dir, baseName: "\(baseName)_cleaned", ext: ext)
+            let suffix: String
+            if settings.audioOnly {
+                suffix = " cleaned"
+            } else {
+                switch settings.sizeReduction {
+                case .off: suffix = " cleaned"
+                case .low: suffix = " (low)"
+                case .lower: suffix = " (lower)"
+                case .lowest: suffix = " (lowest)"
+                }
+            }
+            return uniqueURL(in: dir, baseName: "\(baseName)\(suffix)", ext: ext)
         }
     }
 

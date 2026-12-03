@@ -5,12 +5,19 @@ import SwiftUI
 struct ExportOptionsView: View {
     let sourceURL: URL
     let analysis: AudioAnalysisResult?
+    let batchItems: [BatchItem]
     @Bindable var optionsStore: ExportOptionsStore
     let isExporting: Bool
     let exportProgress: Double
     let exportMessage: String?
     let onBack: () -> Void
     let onConfirmExport: (URL?) -> Void
+
+    private var isBatchMode: Bool { batchItems.count > 1 }
+    private var batchHasVideoTrack: Bool {
+        if !isBatchMode { return !optionsStore.isCurrentInputAudioOnly }
+        return batchItems.contains { $0.analysis?.hasVideoTrack ?? true }
+    }
 
     @State private var isEditingOutputName = false
     @State private var editedOutputName = ""
@@ -45,6 +52,8 @@ struct ExportOptionsView: View {
         return (attrs?[.size] as? NSNumber)?.int64Value ?? 0
     }
 
+    private let sizeReductionDisplayOrder: [VideoSizeReduction] = [.off, .low, .lower, .lowest]
+
     var body: some View {
         VStack(spacing: 0) {
             // Header
@@ -70,49 +79,58 @@ struct ExportOptionsView: View {
             // Center Options Card
             VStack(alignment: .leading, spacing: 18) {
                 HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: optionsStore.isCurrentInputAudioOnly ? "waveform" : "film")
+                    Image(systemName: batchHasVideoTrack ? "film" : "waveform")
                         .font(.title2)
                         .foregroundStyle(Color.accentColor)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("Input: \(sourceURL.lastPathComponent)")
-                            .font(.headline)
+                        if isBatchMode {
+                            Text("Input: \(batchItems.count) files in batch")
+                                .font(.headline)
 
-                        HStack(spacing: 4) {
-                            Text("Output:")
+                            Text("Output: \(batchOutputDescription)")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
-                            if isEditingOutputName {
-                                TextField("Output filename", text: $editedOutputName, onCommit: {
-                                    isEditingOutputName = false
-                                    outputNameFocused = false
-                                })
-                                .textFieldStyle(.roundedBorder)
-                                .font(.subheadline)
-                                .frame(maxWidth: 280)
-                                .focused($outputNameFocused)
-                                .onChange(of: outputNameFocused) { _, focused in
-                                    if !focused {
+                        } else {
+                            Text("Input: \(sourceURL.lastPathComponent)")
+                                .font(.headline)
+
+                            HStack(spacing: 4) {
+                                Text("Output:")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                if isEditingOutputName {
+                                    TextField("Output filename", text: $editedOutputName, onCommit: {
                                         isEditingOutputName = false
+                                        outputNameFocused = false
+                                    })
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.subheadline)
+                                    .frame(maxWidth: 280)
+                                    .focused($outputNameFocused)
+                                    .onChange(of: outputNameFocused) { _, focused in
+                                        if !focused {
+                                            isEditingOutputName = false
+                                        }
                                     }
+                                } else {
+                                    Button {
+                                        if editedOutputName.isEmpty {
+                                            editedOutputName = defaultOutputURL.lastPathComponent
+                                        }
+                                        isEditingOutputName = true
+                                        outputNameFocused = true
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            Text(displayOutputFilename)
+                                                .font(.subheadline)
+                                            Image(systemName: "pencil")
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(isExporting)
                                 }
-                            } else {
-                                Button {
-                                    if editedOutputName.isEmpty {
-                                        editedOutputName = defaultOutputURL.lastPathComponent
-                                    }
-                                    isEditingOutputName = true
-                                    outputNameFocused = true
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        Text(displayOutputFilename)
-                                            .font(.subheadline)
-                                        Image(systemName: "pencil")
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
-                                .buttonStyle(.plain)
-                                .disabled(isExporting)
                             }
                         }
                     }
@@ -130,7 +148,7 @@ struct ExportOptionsView: View {
                     }
                     .labelsHidden()
                     .pickerStyle(.segmented)
-                    .disabled(optionsStore.isCurrentInputAudioOnly || isExporting)
+                    .disabled(!batchHasVideoTrack || isExporting)
                 }
 
                 // Toggle 2: New File vs Overwrite Original
@@ -174,7 +192,7 @@ struct ExportOptionsView: View {
                 }
 
                 // Toggle 3: Reduce Video Size with expected output size
-                if !optionsStore.currentSettings.audioOnly && !optionsStore.isCurrentInputAudioOnly {
+                if !optionsStore.currentSettings.audioOnly && batchHasVideoTrack {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Text("Reduce Video Size")
@@ -186,7 +204,7 @@ struct ExportOptionsView: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         HStack(spacing: 8) {
-                            ForEach(VideoSizeReduction.allCases) { option in
+                            ForEach(sizeReductionDisplayOrder) { option in
                                 let isSelected = optionsStore.currentSettings.sizeReduction == option
                                 let sizeText = option.estimatedOutputSizeText(
                                     durationSeconds: analysis?.durationSeconds ?? 0,
@@ -221,15 +239,46 @@ struct ExportOptionsView: View {
                 }
 
                 if isExporting || exportMessage != nil {
-                    VStack(alignment: .leading, spacing: 6) {
-                        if isExporting {
-                            ProgressView(value: exportProgress, total: 1.0)
-                                .progressViewStyle(.linear)
+                    if isBatchMode {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ScrollView {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    ForEach(batchItems) { item in
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            HStack {
+                                                Text(item.filename)
+                                                    .font(.caption)
+                                                    .lineLimit(1)
+                                                    .truncationMode(.middle)
+                                                Spacer()
+                                                batchItemStatusView(item)
+                                            }
+                                            ProgressView(value: batchItemProgress(item), total: 1.0)
+                                                .progressViewStyle(.linear)
+                                        }
+                                    }
+                                }
+                                .padding(.trailing, 4)
+                            }
+                            .frame(maxHeight: 160)
+
+                            if let exportMessage {
+                                Text(exportMessage)
+                                    .font(.callout)
+                                    .foregroundStyle(exportMessage.hasPrefix("Error") ? .red : .secondary)
+                            }
                         }
-                        if let exportMessage {
-                            Text(exportMessage)
-                                .font(.callout)
-                                .foregroundStyle(exportMessage.hasPrefix("Error") ? .red : .secondary)
+                    } else {
+                        VStack(alignment: .leading, spacing: 6) {
+                            if isExporting {
+                                ProgressView(value: exportProgress, total: 1.0)
+                                    .progressViewStyle(.linear)
+                            }
+                            if let exportMessage {
+                                Text(exportMessage)
+                                    .font(.callout)
+                                    .foregroundStyle(exportMessage.hasPrefix("Error") ? .red : .secondary)
+                            }
                         }
                     }
                 }
@@ -270,6 +319,53 @@ struct ExportOptionsView: View {
             return "Same Folder"
         }
         return URL(fileURLWithPath: path).lastPathComponent
+    }
+
+    private var batchOutputDescription: String {
+        if optionsStore.currentSettings.overwriteOriginal {
+            return "Overwrite original filenames"
+        }
+        if optionsStore.currentSettings.audioOnly {
+            return "<name> cleaned.m4a"
+        }
+        switch optionsStore.currentSettings.sizeReduction {
+        case .off: return "<name> cleaned"
+        case .low: return "<name> (low)"
+        case .lower: return "<name> (lower)"
+        case .lowest: return "<name> (lowest)"
+        }
+    }
+
+    private func batchItemProgress(_ item: BatchItem) -> Double {
+        switch item.exportState {
+        case .pending: return 0.0
+        case .exporting(let p): return p
+        case .completed: return 1.0
+        case .failed: return 0.0
+        }
+    }
+
+    @ViewBuilder
+    private func batchItemStatusView(_ item: BatchItem) -> some View {
+        switch item.exportState {
+        case .pending:
+            Text("Waiting")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        case .exporting(let p):
+            Text("\(Int((p * 100).rounded()))%")
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundStyle(.secondary)
+        case .completed:
+            Image(systemName: "checkmark.circle.fill")
+                .font(.caption)
+                .foregroundStyle(.green)
+        case .failed(let msg):
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.caption)
+                .foregroundStyle(.red)
+                .help(msg)
+        }
     }
 
     private func chooseFolder() {

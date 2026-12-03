@@ -45,8 +45,6 @@ cat > "$APP_DIR/Contents/Info.plist" << 'EOF'
     <string>SoundGood</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
-    <key>CFBundleIconName</key>
-    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>com.soundgood.app</string>
     <key>CFBundleInfoDictionaryVersion</key>

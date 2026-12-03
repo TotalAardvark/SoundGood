@@ -21,7 +21,7 @@ public enum AudioChainEngineError: Error, LocalizedError {
 @MainActor
 @Observable
 public final class AudioChainEngine {
-    public let state: SignalChainState
+    public var state: SignalChainState
 
     // Live playback engine
     private var engine: AVAudioEngine?
@@ -45,6 +45,11 @@ public final class AudioChainEngine {
 
     public init(state: SignalChainState) {
         self.state = state
+    }
+
+    public func setState(_ newState: SignalChainState) {
+        self.state = newState
+        syncParameters()
     }
 
     // MARK: - Graph Definition

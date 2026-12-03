@@ -240,6 +240,7 @@ public final class SignalChainState {
     private let defaults: UserDefaults
     private let persistenceKey = "SoundGood.SignalChainState.v1"
     private var isRestoring = false
+    public var persistsChanges: Bool
 
     // Macro Controls (0.0 ... 1.0)
     public var bassBoost: Double = 0.25 {
@@ -334,8 +335,9 @@ public final class SignalChainState {
         uniqueKeysWithValues: ChainModuleID.allCases.map { ($0, ModuleMeterReading()) }
     )
 
-    public init(defaults: UserDefaults = .standard) {
+    public init(defaults: UserDefaults = .standard, persistsChanges: Bool = true) {
         self.defaults = defaults
+        self.persistsChanges = persistsChanges
         if let data = defaults.data(forKey: persistenceKey),
            let saved = try? JSONDecoder().decode(PersistedSignalChain.self, from: data) {
             isRestoring = true
@@ -359,6 +361,7 @@ public final class SignalChainState {
     }
 
     private func saveToDefaults() {
+        guard persistsChanges else { return }
         let snapshot = PersistedSignalChain(
             bassBoost: bassBoost,
             vocalBoost: vocalBoost,
