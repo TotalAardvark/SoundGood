@@ -54,7 +54,7 @@ struct ModuleCustomSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 560, height: 380)
+        .frame(width: moduleID == .parametricEQ ? 840 : 560, height: 380)
     }
 
     // MARK: - Voice Denoiser (RNNoise)
@@ -255,11 +255,14 @@ struct ModuleCustomSheet: View {
                 }
             ))
 
-            ForEach(state.parametricEQ.bands.indices, id: \.self) { idx in
-                let band = state.parametricEQ.bands[idx]
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Toggle(band.name, isOn: Binding(
+            HStack(alignment: .top, spacing: 12) {
+                ForEach(state.parametricEQ.bands.indices, id: \.self) { idx in
+                    let band = state.parametricEQ.bands[idx]
+                    let isBandActive = !state.parametricEQ.isBypassed && band.isEnabled
+
+                    VStack(spacing: 10) {
+                        // On/Off checkbox
+                        Toggle("", isOn: Binding(
                             get: { state.parametricEQ.bands[idx].isEnabled },
                             set: {
                                 state.parametricEQ.bands[idx].isEnabled = $0
@@ -267,49 +270,88 @@ struct ModuleCustomSheet: View {
                                 onParamsChanged()
                             }
                         ))
-                        .font(.subheadline.weight(.medium))
+                        .labelsHidden()
+                        .toggleStyle(.checkbox)
 
-                        Spacer()
-                        Text(band.filterType.rawValue)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
+                        // Title
+                        Text(eqBandTitle(for: band.name))
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
 
-                    sliderRow(
-                        title: "Freq",
-                        value: Binding(
-                            get: { state.parametricEQ.bands[idx].frequencyHz },
-                            set: {
-                                state.parametricEQ.bands[idx].frequencyHz = $0
-                                state.selectedEQPreset = PresetStore.customOptionName
-                                onParamsChanged()
-                            }
-                        ),
-                        range: 30.0 ... 14000.0,
-                        unit: "Hz",
-                        decimals: 0
-                    )
-
-                    if band.filterType != .highPass {
-                        sliderRow(
-                            title: "Gain",
-                            value: Binding(
-                                get: { state.parametricEQ.bands[idx].gainDB },
+                        // Freq knob
+                        EQKnobView(
+                            label: "Freq",
+                            valueText: formatFreq(band.frequencyHz),
+                            normalizedValue: Binding(
+                                get: { freqToNormalized(state.parametricEQ.bands[idx].frequencyHz) },
                                 set: {
-                                    state.parametricEQ.bands[idx].gainDB = $0
+                                    state.parametricEQ.bands[idx].frequencyHz = normalizedToFreq($0)
                                     state.selectedEQPreset = PresetStore.customOptionName
                                     onParamsChanged()
                                 }
                             ),
-                            range: -12.0 ... 12.0,
-                            unit: "dB"
+                            accentColor: .orange,
+                            isEnabled: isBandActive
                         )
+
+                        // Gain knob (empty for highPass / Low Cut)
+                        if band.filterType != .highPass {
+                            EQKnobView(
+                                label: "Gain",
+                                valueText: String(format: "%+.1f dB", band.gainDB),
+                                normalizedValue: Binding(
+                                    get: { (state.parametricEQ.bands[idx].gainDB + 12.0) / 24.0 },
+                                    set: {
+                                        state.parametricEQ.bands[idx].gainDB = ($0 * 24.0) - 12.0
+                                        state.selectedEQPreset = PresetStore.customOptionName
+                                        onParamsChanged()
+                                    }
+                                ),
+                                accentColor: .orange,
+                                isEnabled: isBandActive
+                            )
+                        } else {
+                            Color.clear
+                                .frame(height: 82)
+                        }
                     }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                    .padding(.horizontal, 6)
+                    .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
                 }
-                .padding(8)
-                .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
             }
         }
+    }
+
+    private func eqBandTitle(for name: String) -> String {
+        switch name {
+        case "Bass Shelf": return "Bass Boost"
+        case "Air Shelf": return "Air"
+        default: return name
+        }
+    }
+
+    private func freqToNormalized(_ hz: Double) -> Double {
+        let minLog = log(30.0)
+        let maxLog = log(14000.0)
+        let clamped = max(30.0, min(14000.0, hz))
+        return (log(clamped) - minLog) / (maxLog - minLog)
+    }
+
+    private func normalizedToFreq(_ norm: Double) -> Double {
+        let minLog = log(30.0)
+        let maxLog = log(14000.0)
+        let clamped = max(0.0, min(1.0, norm))
+        return exp(minLog + clamped * (maxLog - minLog))
+    }
+
+    private func formatFreq(_ hz: Double) -> String {
+        if hz >= 1000.0 {
+            return String(format: "%.1fk", hz / 1000.0)
+        }
+        return "\(Int(hz.rounded())) Hz"
     }
 
     // MARK: - Compressor (4:1)

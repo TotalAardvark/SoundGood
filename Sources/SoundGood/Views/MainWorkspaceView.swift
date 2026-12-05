@@ -207,14 +207,6 @@ struct MainWorkspaceView: View {
 
             Spacer()
 
-            if let analysis {
-                HStack(spacing: 10) {
-                    telemetryBadge(label: "RMS", value: String(format: "%.1f dB", analysis.integratedRMSDB))
-                    telemetryBadge(label: "LUFS", value: String(format: "%.1f", analysis.integratedLUFS))
-                    telemetryBadge(label: "PEAK", value: String(format: "%.1f dB", analysis.samplePeakDB))
-                }
-            }
-
             Button("Open File...") {
                 openFileDialog()
             }
@@ -224,9 +216,9 @@ struct MainWorkspaceView: View {
     }
 
     private func telemetryBadge(label: String, value: String) -> some View {
-        VStack(spacing: 1) {
+        HStack(spacing: 5) {
             Text(label)
-                .font(.system(size: 9, weight: .bold))
+                .font(.system(size: 10, weight: .bold))
                 .foregroundStyle(.secondary)
             Text(value)
                 .font(.system(size: 12, weight: .semibold, design: .monospaced))
@@ -316,14 +308,21 @@ struct MainWorkspaceView: View {
                 .buttonStyle(.borderedProminent)
 
                 Text(formatTime(audioEngine?.currentTimeSeconds ?? 0))
-                    .font(.system(.caption, design: .monospaced))
+                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
                 Text("/")
+                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
                     .foregroundStyle(.secondary)
                 Text(formatTime(analysis.durationSeconds))
-                    .font(.system(.caption, design: .monospaced))
+                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
                     .foregroundStyle(.secondary)
 
                 Spacer()
+
+                HStack(spacing: 8) {
+                    telemetryBadge(label: "RMS", value: String(format: "%.1f dB", analysis.integratedRMSDB))
+                    telemetryBadge(label: "LUFS", value: String(format: "%.1f", analysis.integratedLUFS))
+                    telemetryBadge(label: "PEAK", value: String(format: "%.1f dB", analysis.samplePeakDB))
+                }
             }
         }
         .padding(12)
@@ -409,8 +408,10 @@ struct MainWorkspaceView: View {
         presetNames: [String],
         onSelectPreset: @escaping (String) -> Void
     ) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
+        let displayName = moduleDisplayName(for: id)
+        return VStack(spacing: 10) {
+            // Top-left power button
+            HStack {
                 Button {
                     toggleModuleBypass(id)
                 } label: {
@@ -419,19 +420,24 @@ struct MainWorkspaceView: View {
                         .foregroundStyle(isModuleBypassed(id) ? Color.secondary : Color.orange)
                 }
                 .buttonStyle(.plain)
-                .help(isModuleBypassed(id) ? "Enable \(id.shortName)" : "Bypass \(id.shortName)")
+                .help(isModuleBypassed(id) ? "Enable \(displayName)" : "Bypass \(displayName)")
 
-                Button {
-                    selectedCustomModule = id
-                } label: {
-                    Text(id.shortName)
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
+                Spacer()
             }
 
+            Spacer(minLength: 0)
+
+            // Centered Module Icon
+            Image(systemName: moduleIconName(for: id))
+                .font(.system(size: 28, weight: .medium))
+                .foregroundStyle(isModuleBypassed(id) ? Color.secondary : Color.primary)
+
+            // Centered Title
+            Text(displayName)
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+
+            // Centered Preset Dropdown
             Picker("", selection: Binding(
                 get: { selectedPreset.wrappedValue },
                 set: { newVal in
@@ -452,13 +458,36 @@ struct MainWorkspaceView: View {
             }
             .labelsHidden()
             .controlSize(.small)
+            .frame(maxWidth: 130)
+
+            Spacer(minLength: 0)
         }
-        .padding(10)
-        .frame(maxWidth: .infinity)
-        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
-        .contentShape(RoundedRectangle(cornerRadius: 10))
+        .padding(12)
+        .frame(maxWidth: .infinity, minHeight: 140)
+        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+        .contentShape(RoundedRectangle(cornerRadius: 12))
         .onTapGesture {
             selectedCustomModule = id
+        }
+    }
+
+    private func moduleDisplayName(for id: ChainModuleID) -> String {
+        switch id {
+        case .denoiser: return "De-Noise"
+        case .parametricEQ: return "Equalizer"
+        case .compressorStage1: return "Compressor"
+        case .finalLimiter: return "Output Boost"
+        case .intakeLimiter: return id.shortName
+        }
+    }
+
+    private func moduleIconName(for id: ChainModuleID) -> String {
+        switch id {
+        case .denoiser: return "waveform"
+        case .parametricEQ: return "slider.vertical.3"
+        case .compressorStage1: return "dial.medium"
+        case .finalLimiter: return "speaker.wave.3"
+        case .intakeLimiter: return "shield"
         }
     }
 
@@ -483,24 +512,49 @@ struct MainWorkspaceView: View {
         audioEngine?.syncParameters()
     }
 
-    // MARK: - 4 Macro Controls
+    // MARK: - 5 Macro Controls
 
     private func macroControlDeck(chain: SignalChainState) -> some View {
         @Bindable var chain = chain
         return HStack(spacing: 14) {
             MacroKnobView(
-                title: "Bass Boost",
-                subtitle: "80Hz Cut + 300Hz Shelf",
-                value: $chain.bassBoost,
+                title: "Denoiser",
+                subtitle: "",
+                value: Binding(
+                    get: { chain.denoiser.wetDryMix },
+                    set: {
+                        chain.denoiser.wetDryMix = $0
+                        chain.selectedDenoiserPreset = PresetStore.customOptionName
+                    }
+                ),
+                accentColor: .blue
+            ) {
+                audioEngine?.syncParameters()
+            }
+
+            MacroKnobView(
+                title: "Low Cut Freq",
+                subtitle: "",
+                value: Binding(
+                    get: {
+                        let hz = chain.parametricEQ.bands.first(where: { $0.filterType == .highPass })?.frequencyHz ?? 80.0
+                        return max(0.0, min(1.0, hz / 800.0))
+                    },
+                    set: {
+                        if let idx = chain.parametricEQ.bands.firstIndex(where: { $0.filterType == .highPass }) {
+                            chain.parametricEQ.bands[idx].frequencyHz = $0 * 800.0
+                            chain.selectedEQPreset = PresetStore.customOptionName
+                        }
+                    }
+                ),
                 accentColor: .orange
             ) {
-                chain.selectedEQPreset = PresetStore.customOptionName
                 audioEngine?.syncParameters()
             }
 
             MacroKnobView(
                 title: "Vocal Boost",
-                subtitle: "1.5–2.5 kHz Presence",
+                subtitle: "",
                 value: $chain.vocalBoost,
                 accentColor: .cyan
             ) {
@@ -510,15 +564,21 @@ struct MainWorkspaceView: View {
 
             MacroKnobView(
                 title: "Volume Boost",
-                subtitle: "4:1 Comp & Makeup",
-                value: $chain.volumeBoost,
+                subtitle: "",
+                value: Binding(
+                    get: { max(0.0, min(1.0, chain.finalLimiter.inputGainDB / 24.0)) },
+                    set: {
+                        chain.finalLimiter.inputGainDB = $0 * 24.0
+                        chain.selectedFinalPreset = PresetStore.customOptionName
+                    }
+                ),
                 accentColor: .green
             ) {
                 audioEngine?.syncParameters()
             }
 
             MacroKnobView(
-                title: "Wet / Dry",
+                title: "Global Wet/Dry",
                 subtitle: "Click to Toggle",
                 value: $chain.wetDryMix,
                 accentColor: .purple,
